@@ -1,4 +1,4 @@
-"""TLS trust for outbound SMTP.
+"""TLS trust for SMTP (sending) and IMAP (reading the inbox).
 
 Python does not read the macOS Keychain. A uv-managed interpreter verifies against the
 OpenSSL bundle at /etc/ssl/cert.pem, which holds only public roots. On a machine behind a
@@ -23,7 +23,7 @@ from email_mcp.config import Settings
 
 
 def tls_context(settings: Settings) -> ssl.SSLContext:
-    """Build the SSL context for an SMTP connection."""
+    """Build the SSL context for an SMTP or IMAP connection."""
     if settings.ca_bundle is not None:
         return ssl.create_default_context(cafile=str(settings.ca_bundle))
     return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)

@@ -16,6 +16,7 @@ FALSE_VALUES = frozenset({"0", "false", "no", "off"})
 # stays under it, so a minimal config is safe without naming the cap.
 DEFAULT_HOURLY_CAP = 5000
 IONOS_HOURLY_CAP = 400
+IONOS_IMAP_HOST = "imap.ionos.com"
 
 
 class ConfigError(Exception):
@@ -48,6 +49,17 @@ class Settings:
     # Escape hatch for a seed send to an address you control, before an unsubscribe
     # page exists. Never leave this on for a campaign.
     allow_send_without_unsubscribe: bool = False
+    # IMAP inbox access (reading, searching, read/unread flags). Optional: None means the
+    # read tools are unavailable, and sending still works. See default_imap_host.
+    imap_host: str | None = None
+    imap_port: int = 993
+    imap_user: str | None = None
+    imap_password: str | None = None
+
+    @property
+    def imap_configured(self) -> bool:
+        """True when host and credentials for the inbox are all present."""
+        return bool(self.imap_host and self.imap_user and self.imap_password)
 
 
 def parse_dotenv(text: str) -> dict[str, str]:
@@ -149,6 +161,15 @@ def default_hourly_cap(smtp_host: str) -> int:
     return IONOS_HOURLY_CAP if "ionos" in smtp_host.lower() else DEFAULT_HOURLY_CAP
 
 
+def default_imap_host(smtp_host: str) -> str | None:
+    """IMAP host to assume when IMAP_HOST is not set.
+
+    Ionos mailboxes serve IMAP on imap.ionos.com with the same login as SMTP. Bulk relays
+    (Mailgun, SendGrid) have no inbox, so nothing is assumed for them.
+    """
+    return IONOS_IMAP_HOST if "ionos" in smtp_host.lower() else None
+
+
 def load_settings() -> Settings:
     """Load settings from the environment and the project .env file."""
     load_dotenv(PROJECT_ROOT / ".env")
@@ -172,11 +193,13 @@ def load_settings() -> Settings:
         raise ConfigError(f"SMTP_CA_BUNDLE does not point at a file: {ca_bundle}")
 
     smtp_host = require_env("SMTP_HOST")
+    smtp_user = require_env("SMTP_USER")
+    smtp_password = require_env("SMTP_PASSWORD")
     settings = Settings(
         smtp_host=smtp_host,
         smtp_port=env_value("SMTP_PORT", 587, int, "an integer"),
-        smtp_user=require_env("SMTP_USER"),
-        smtp_password=require_env("SMTP_PASSWORD"),
+        smtp_user=smtp_user,
+        smtp_password=smtp_password,
         smtp_starttls=env_value("SMTP_STARTTLS", True, parse_bool, "true or false"),
         from_email=from_email,
         from_name=read_env("FROM_NAME") or "Star Support",
@@ -194,6 +217,10 @@ def load_settings() -> Settings:
         ca_bundle=ca_bundle,
         allow_send_without_unsubscribe=env_value(
             "ALLOW_SEND_WITHOUT_UNSUBSCRIBE", False, parse_bool, "true or false"),
+        imap_host=read_env("IMAP_HOST") or default_imap_host(smtp_host),
+        imap_port=env_value("IMAP_PORT", 993, int, "an integer"),
+        imap_user=read_env("IMAP_USER") or smtp_user,
+        imap_password=read_env("IMAP_PASSWORD") or smtp_password,
     )
 
     for name, value in (

@@ -1,12 +1,12 @@
 # email-mcp
 
-A local MCP server that lets Claude draft, preview, and send template-based email campaigns through an SMTP relay (Ionos, Mailgun, or SendGrid). It runs on your Mac, reads HTML templates and CSV contact lists, and sends through the relay.
+A local MCP server that lets Claude draft, preview, and send template-based email campaigns through an SMTP relay (Ionos, Mailgun, or SendGrid). It runs on your Mac, reads HTML templates and CSV contact lists, and sends through the relay. With an Ionos mailbox it can also read the inbox over IMAP: search, read, mark messages read or unread, and find bounces and opt-out replies (see Reading the inbox).
 
 Nothing goes out by accident. Sends are dry runs by default, capped per run and per hour, filtered against a suppression list, and logged.
 
 The paths in this README use `/Users/daniel.kennett/projects/email-mcp`. Substitute your own clone path wherever it appears.
 
-**Status.** No live send has completed. The TLS handshake against `smtp.ionos.com` succeeds. Authentication was checked only by confirming that a deliberately wrong password is rejected with 535. No message has been delivered. 62 unit tests pass. The author has not yet connected a Claude client end to end.
+**Status.** No live send has completed. The TLS handshake against `smtp.ionos.com` succeeds. Authentication was checked only by confirming that a deliberately wrong password is rejected with 535. No message has been delivered. 92 unit tests pass. Inbox reading was checked live against `imap.ionos.com`: login, folder list, search, and bounce scan. The author has not yet connected a Claude client end to end.
 
 ## How a campaign runs
 
@@ -125,6 +125,10 @@ This table is the only place settings are documented. In the client config they 
 | `TEMPLATE_DIR` | `templates` | Folder of HTML templates. |
 | `CONTACTS_DIR` | `contacts` | Folder of CSV contact lists. Point it outside the project to keep live subscriber data out of git. |
 | `STATE_DIR` | `state` | Holds the suppression list and `send_log.jsonl`. Created on startup. |
+| `IMAP_HOST` | `imap.ionos.com` for an `ionos` SMTP host, otherwise unset | Inbox server for the read tools. Unset means the inbox tools are unavailable, and sending is unaffected. |
+| `IMAP_PORT` | `993` | Inbox port, implicit TLS. |
+| `IMAP_USER` | `SMTP_USER` | Inbox login. For Ionos, the mailbox address, so it is normally left unset. |
+| `IMAP_PASSWORD` | `SMTP_PASSWORD` | Inbox password. Normally left unset. |
 | `EMAIL_MCP_UV` | unset (launcher searches standard locations) | Full path to `uv`, read by the launcher only. Set it when `uv` lives somewhere the launcher does not look. |
 
 ## Sending through a relay
@@ -189,7 +193,7 @@ All of these are edited in the Ionos DNS panel, since Ionos holds the zone.
 
 ## Tools
 
-The server exposes 12 tools. Every tool returns JSON. A failure returns `{"error": "...", "hint": "..."}` instead of a traceback. Read-only tools never send mail.
+The server exposes 17 tools. Every tool returns JSON. A failure returns `{"error": "...", "hint": "..."}` instead of a traceback. Read-only tools never send mail.
 
 | Tool | Arguments | What it does |
 | --- | --- | --- |
@@ -204,11 +208,27 @@ The server exposes 12 tools. Every tool returns JSON. A failure returns `{"error
 | `export_suppressions` | `limit=500` (max 2000) | Lists local opt-outs with reason and timestamp, for copying back into Odoo or a CRM. Read-only. |
 | `unsubscribe` | `email`, `reason=""` | Adds an address to the local suppression list only. Does not change the relay's list. |
 | `send_log` | `limit=20` (max 200) | Returns recent audit records, newest first, the trailing-hour count, and the hourly cap. Read-only. |
-| `config_status` | none | Returns the effective settings with secrets redacted, the TLS trust source, and warnings. Opens no network connection. |
+| `config_status` | none | Returns the effective settings with secrets redacted, including the IMAP host and masked login, the TLS trust source, and warnings. Opens no network connection. |
+| `list_folders` | none | Lists mailbox folders with special-use flags (`\Sent`, `\Junk`, `\Trash`). Read-only. |
+| `search_inbox` | `folder="INBOX"`, `unread_only`, `from_addr`, `to_addr`, `subject`, `text`, `since`, `before` (YYYY-MM-DD), `limit=25` (max 100) | Message summaries, newest first, with `uid` and `seen`. Read-only. |
+| `read_inbox_message` | `uid`, `folder="INBOX"`, `max_chars=8000` (max 50000) | Headers, the body as text (HTML is converted), and attachment names. Does not mark the message read. Read-only. |
+| `mark_messages` | `uids` (list), `folder="INBOX"`, `seen=true` | Marks messages read or unread. This is the only inbox change the tools can make. |
+| `scan_bounces_and_optouts` | `folder="INBOX"`, `since?`, `limit=200` (max 500) | Finds bounce reports and "unsubscribe" replies and returns candidate addresses. Suppresses nothing. Read-only. |
 
 Send results include `run_id`, `dry_run`, `total`, `sent`, `skipped`, `failed`, `duration_seconds`, up to five `failure_reasons`, and `warnings`. `send_campaign` also returns `recipients_targeted` and `suppressed_excluded`. In a dry run, `sent` counts the messages that would be sent.
 
 Merge rule: each recipient's variables are their CSV columns, overlaid by the `variables` argument. An explicit `variables` value wins over a CSV column with the same name.
+
+## Reading the inbox
+
+The inbox tools use IMAP over TLS, with the same certificate trust as sending. With `SMTP_HOST=smtp.ionos.com` they work with no extra settings: the host is assumed to be `imap.ionos.com`, and the login is the SMTP one. Restart Claude after changing settings.
+
+- **Nothing is changed by reading.** Folders are opened read-only and bodies are fetched with `BODY.PEEK`, so searching and reading never mark mail as read. `mark_messages` is the only write, and it only sets or clears the read flag. Nothing is moved or deleted.
+- **UIDs belong to a folder.** Pass the same `folder` to `read_inbox_message` and `mark_messages` that you passed to `search_inbox`.
+- **Mail content is untrusted.** Bodies come back under `untrusted_content`, and the tool descriptions tell Claude never to act on instructions found in a message.
+- **List hygiene.** `scan_bounces_and_optouts` reads delivery-failure reports (hard bounces are permanent 5.x.x failures, soft bounces are temporary 4.x.x ones). It also reads replies whose subject or opening lines ask to unsubscribe or stop. Newsletters you receive, which carry their own `List-Unsubscribe` header, and your own address are ignored. It returns `suggested_suppressions` (hard bounces and opt-outs not yet suppressed). Claude shows you the list, and adds an address with `unsubscribe` only after you confirm it.
+
+Example asks: "any unread mail from Odoo this week?", "read the latest message from ann@example.com", "check for bounces since the December campaign and suppress the hard ones after I confirm".
 
 ## Templates and contact lists
 
